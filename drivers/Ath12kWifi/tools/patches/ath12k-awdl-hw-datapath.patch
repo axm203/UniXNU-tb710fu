@@ -219,8 +219,9 @@
 @@ -6348,8 +6348,16 @@
  
  	skb_cb = ATH12K_SKB_CB(msdu);
- 	bool is_p2p_dev = skb_cb->vif && skb_cb->vif->type == NL80211_IFTYPE_P2P_DEVICE;
+-	bool is_p2p_dev = skb_cb->vif && skb_cb->vif->type == NL80211_IFTYPE_P2P_DEVICE;
 +	bool is_awdl_dp = (skb_cb->flags & ATH12K_SKB_AWDL_DP) != 0;
++	bool is_p2p_dev = !is_awdl_dp && skb_cb->vif && skb_cb->vif->type == NL80211_IFTYPE_P2P_DEVICE;
  	dma_unmap_single(ar->ab->dev, skb_cb->paddr, msdu->len, DMA_TO_DEVICE);
  
 +	if (is_awdl_dp) {
@@ -282,7 +283,27 @@
  
  	num_mgmt = atomic_dec_if_positive(&ar->num_pending_mgmt_tx);
  
-@@ -15182,6 +15185,787 @@
+@@ -9860,14 +9863,19 @@
+ 	atomic_set(&ar->num_pending_mgmt_tx, 0);
+ }
+ 
++static void ath12k_awdl_dp_on_stop_locked(struct ath12k *ar);
++
+ void ath12k_mac_op_stop(struct ieee80211_hw *hw, bool suspend)
+ {
+ 	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
+ 	struct ath12k *ar;
+ 	int i;
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
++	for_each_ar(ah, ar, i)
++		ath12k_awdl_dp_on_stop_locked(ar);
++
+ 	ath12k_drain_tx(ah);
+ 
+ 	mutex_lock(&ah->hw_mutex);
+@@ -15182,6 +15190,906 @@
  	return ath12k_dp_rxdma_ring_sel_config_wcn7850_awdl(ab, mode);
  }
  
@@ -312,6 +333,7 @@
 +	int vdev_id;
 +	bool is_up;
 +	bool ready;
++	bool passive;
 +	bool anchor_created;
 +	u32 freq_mhz;
 +	u8 bw_mhz;
@@ -321,7 +343,30 @@
 +
 +static const u8 ath12k_awdl_bss_mac[ETH_ALEN] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
 +
-+static void ath12k_awdl_dp_delete_all_peers_locked(struct ath12k *ar)
++static void ath12k_awdl_dp_purge_mgmt_queue(struct ath12k *ar,
++					    struct ieee80211_vif *vif)
++{
++	struct sk_buff_head drop_q;
++	struct sk_buff *skb, *tmp;
++	unsigned long flags;
++
++	if (!ar || !vif)
++		return;
++	__skb_queue_head_init(&drop_q);
++	spin_lock_irqsave(&ar->wmi_mgmt_tx_queue.lock, flags);
++	skb_queue_walk_safe(&ar->wmi_mgmt_tx_queue, skb, tmp) {
++		if (ATH12K_SKB_CB(skb)->vif == vif) {
++			__skb_unlink(skb, &ar->wmi_mgmt_tx_queue);
++			__skb_queue_tail(&drop_q, skb);
++		}
++	}
++	spin_unlock_irqrestore(&ar->wmi_mgmt_tx_queue.lock, flags);
++	while ((skb = __skb_dequeue(&drop_q)) != NULL)
++		ath12k_mgmt_over_wmi_tx_drop(ar, skb);
++}
++
++static void ath12k_awdl_dp_delete_all_peers_locked(struct ath12k *ar,
++						   bool send_wmi)
 +{
 +	struct ath12k_hw *ah = ar->ah;
 +	int i;
@@ -331,62 +376,87 @@
 +	for (i = 0; i < ATH12K_AWDL_DP_MAX_PEERS; i++) {
 +		if (!g_awdl_dp.peers[i].used)
 +			continue;
-+		ath12k_dp_peer_cleanup(ar, g_awdl_dp.vdev_id, g_awdl_dp.peers[i].mac);
-+		ath12k_peer_delete(ar, g_awdl_dp.vdev_id, g_awdl_dp.peers[i].mac);
-+		ath12k_dp_peer_delete(&ah->dp_hw, g_awdl_dp.peers[i].mac, NULL);
++		if (send_wmi) {
++			ath12k_dp_peer_cleanup(ar, g_awdl_dp.vdev_id, g_awdl_dp.peers[i].mac);
++			ath12k_peer_delete(ar, g_awdl_dp.vdev_id, g_awdl_dp.peers[i].mac);
++			ath12k_dp_peer_delete(&ah->dp_hw, g_awdl_dp.peers[i].mac, NULL);
++		}
 +		memset(&g_awdl_dp.peers[i], 0, sizeof(g_awdl_dp.peers[i]));
 +	}
 +	if (g_awdl_dp.anchor_created) {
-+		ath12k_dp_peer_cleanup(ar, g_awdl_dp.vdev_id, ath12k_awdl_bss_mac);
-+		ath12k_peer_delete(ar, g_awdl_dp.vdev_id, (u8 *)ath12k_awdl_bss_mac);
-+		ath12k_dp_peer_delete(&ah->dp_hw, (u8 *)ath12k_awdl_bss_mac, NULL);
++		if (send_wmi) {
++			ath12k_dp_peer_cleanup(ar, g_awdl_dp.vdev_id, ath12k_awdl_bss_mac);
++			ath12k_peer_delete(ar, g_awdl_dp.vdev_id, (u8 *)ath12k_awdl_bss_mac);
++			ath12k_dp_peer_delete(&ah->dp_hw, (u8 *)ath12k_awdl_bss_mac, NULL);
++		}
 +		g_awdl_dp.anchor_created = false;
 +	}
 +}
 +
-+static void ath12k_awdl_dp_teardown_locked(struct ath12k *ar)
++static void ath12k_awdl_dp_teardown_locked(struct ath12k *ar,
++					   bool fw_crash)
 +{
 +	struct ath12k_base *ab = ar->ab;
 +	struct ath12k_vif *ahvif;
 +	struct ath12k_link_vif *arvif;
 +	struct ath12k_dp_link_vif *dp_link_vif;
 +	int vdev_id = g_awdl_dp.vdev_id;
++	bool fw_dead;
 +
++	if (g_awdl_dp.ar && g_awdl_dp.ar != ar)
++		return;
 +	WRITE_ONCE(g_awdl_dp.ready, false);
++	WRITE_ONCE(g_awdl_dp.passive, false);
 +	synchronize_rcu();
 +	if (vdev_id < 0 || !g_awdl_dp.vif)
 +		return;
 +
++	fw_dead = fw_crash ||
++		  test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) ||
++		  test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
++		  ar->ah->state != ATH12K_HW_STATE_ON;
++
 +	ahvif = ath12k_vif_to_ahvif(g_awdl_dp.vif);
 +	arvif = &ahvif->deflink;
 +
-+	ath12k_awdl_dp_delete_all_peers_locked(ar);
++	ath12k_awdl_dp_purge_mgmt_queue(ar, g_awdl_dp.vif);
++	ath12k_awdl_dp_delete_all_peers_locked(ar, !fw_dead);
 +
 +	if (g_awdl_dp.is_up) {
-+		ath12k_wmi_vdev_down(ar, vdev_id);
-+		reinit_completion(&ar->vdev_setup_done);
-+		if (!ath12k_wmi_vdev_stop(ar, vdev_id))
-+			ath12k_mac_vdev_setup_sync(ar);
++		if (!fw_dead) {
++			ath12k_wmi_vdev_down(ar, vdev_id);
++			reinit_completion(&ar->vdev_setup_done);
++			if (!ath12k_wmi_vdev_stop(ar, vdev_id))
++				ath12k_mac_vdev_setup_sync(ar);
++		}
 +		g_awdl_dp.is_up = false;
 +	}
 +
 +	spin_lock_bh(&ar->data_lock);
-+	list_del(&arvif->list);
++	list_del_init(&arvif->list);
 +	spin_unlock_bh(&ar->data_lock);
 +
-+	ath12k_peer_cleanup(ar, vdev_id);
-+	idr_for_each(&ar->txmgmt_idr, ath12k_mac_vif_txmgmt_idr_remove, g_awdl_dp.vif);
++	if (!fw_dead)
++		ath12k_peer_cleanup(ar, vdev_id);
++	if (!fw_crash)
++		idr_for_each(&ar->txmgmt_idr, ath12k_mac_vif_txmgmt_idr_remove, g_awdl_dp.vif);
 +	dp_link_vif = ath12k_dp_vif_to_dp_link_vif(&ahvif->dp_vif, 0);
 +	ath12k_dp_tx_put_bank_profile(ath12k_ab_to_dp(ab), dp_link_vif->bank_id);
 +
-+	reinit_completion(&ar->vdev_delete_done);
-+	if (!ath12k_wmi_vdev_delete(ar, vdev_id))
-+		wait_for_completion_timeout(&ar->vdev_delete_done,
-+					    ATH12K_VDEV_DELETE_TIMEOUT_HZ);
-+	ar->allocated_vdev_map &= ~(1LL << vdev_id);
-+	ab->free_vdev_map |= 1LL << vdev_id;
-+	ab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);
-+	ar->num_created_vdevs--;
++	if (!fw_dead) {
++		reinit_completion(&ar->vdev_delete_done);
++		if (!ath12k_wmi_vdev_delete(ar, vdev_id))
++			wait_for_completion_timeout(&ar->vdev_delete_done,
++						    ATH12K_VDEV_DELETE_TIMEOUT_HZ);
++	}
++	if (ar->allocated_vdev_map & (1LL << vdev_id)) {
++		ar->allocated_vdev_map &= ~(1LL << vdev_id);
++		ab->free_vdev_map |= 1LL << vdev_id;
++		if (ar->num_created_vdevs > 0)
++			ar->num_created_vdevs--;
++	}
++	if (arvif->vdev_stats_id < 64)
++		ab->free_vdev_stats_id_map &= ~(1LL << arvif->vdev_stats_id);
 +
 +	RCU_INIT_POINTER(ahvif->link[0], NULL);
 +	ahvif->links_map = 0;
@@ -397,6 +467,50 @@
 +	g_awdl_dp.bw_mhz = 0;
 +	g_awdl_dp.ar = NULL;
 +	memset(g_awdl_dp.self_mac, 0, sizeof(g_awdl_dp.self_mac));
++}
++
++static void ath12k_awdl_dp_on_stop_locked(struct ath12k *ar)
++{
++	struct ath12k_base *ab;
++	bool had_dp, had_mon, fw_dead;
++
++	if (!ar || !ar->ab)
++		return;
++	ab = ar->ab;
++	had_dp = g_awdl_dp.vdev_id >= 0 && (!g_awdl_dp.ar || g_awdl_dp.ar == ar);
++	had_mon = ath12k_awdl_mon_vdev >= 0;
++	if (!had_dp && !had_mon)
++		return;
++	fw_dead = test_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags) ||
++		  test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags) ||
++		  ar->ah->state != ATH12K_HW_STATE_ON;
++	if (had_dp)
++		ath12k_awdl_dp_teardown_locked(ar, false);
++	if (had_mon) {
++		if (fw_dead) {
++			ath12k_awdl_mon_vdev = -1;
++			ath12k_awdl_mon_freq = 0;
++		} else {
++			ath12k_awdl_mon_vdev_delete(ar);
++		}
++	}
++	{
++		extern void nw_awdl_bridge_on_fw_crash(void);
++		nw_awdl_bridge_on_fw_crash();
++	}
++}
++
++void ath12k_awdl_dp_on_fw_crash(struct ath12k *ar)
++{
++	if (!ar)
++		return;
++	ath12k_awdl_mon_vdev = -1;
++	ath12k_awdl_mon_freq = 0;
++	ath12k_awdl_dp_teardown_locked(ar, true);
++	{
++		extern void nw_awdl_bridge_on_fw_crash(void);
++		nw_awdl_bridge_on_fw_crash();
++	}
 +}
 +
 +static int ath12k_awdl_dp_create_vdev_locked(struct ath12k *ar, const u8 self_mac[6])
@@ -476,6 +590,7 @@
 +	ar->allocated_vdev_map |= 1LL << vdev_id;
 +	ab->free_vdev_map &= ~(1LL << vdev_id);
 +
++	INIT_LIST_HEAD(&arvif->list);
 +	spin_lock_bh(&ar->data_lock);
 +	list_add(&arvif->list, &ar->arvifs);
 +	spin_unlock_bh(&ar->data_lock);
@@ -581,6 +696,7 @@
 +	struct ath12k_wmi_vdev_up_params up = {};
 +	struct ath12k_vif *ahvif;
 +	struct ath12k_link_vif *arvif;
++	bool want_passive;
 +	int ret = 0;
 +
 +	if (!ab || ab->num_radios < 1 || !ab->pdevs[0].ar)
@@ -595,19 +711,26 @@
 +	ath12k_awdl_dp_build_chandef(hw, freq_mhz, bw_mhz, &def);
 +	if (!def.chan)
 +		return -EINVAL;
++	want_passive = !!(def.chan->flags & IEEE80211_CHAN_NO_IR);
 +
 +	wiphy_lock(hw->wiphy);
++
++	if (ar->ah->state != ATH12K_HW_STATE_ON) {
++		wiphy_unlock(hw->wiphy);
++		return -ENETDOWN;
++	}
 +
 +	if (g_awdl_dp.vdev_id >= 0 && g_awdl_dp.is_up &&
 +	    ether_addr_equal(g_awdl_dp.self_mac, self_mac) &&
 +	    g_awdl_dp.freq_mhz == freq_mhz &&
-+	    g_awdl_dp.bw_mhz == (def.width == NL80211_CHAN_WIDTH_80 ? 80 : 20)) {
++	    g_awdl_dp.bw_mhz == (def.width == NL80211_CHAN_WIDTH_80 ? 80 : 20) &&
++	    g_awdl_dp.passive == want_passive) {
 +		wiphy_unlock(hw->wiphy);
 +		return 0;
 +	}
 +
 +	if (g_awdl_dp.vdev_id >= 0 && !ether_addr_equal(g_awdl_dp.self_mac, self_mac))
-+		ath12k_awdl_dp_teardown_locked(ar);
++		ath12k_awdl_dp_teardown_locked(ar, false);
 +
 +	if (g_awdl_dp.vdev_id < 0) {
 +		ret = ath12k_awdl_dp_create_vdev_locked(ar, self_mac);
@@ -622,7 +745,9 @@
 +
 +	if (g_awdl_dp.is_up) {
 +		WRITE_ONCE(g_awdl_dp.ready, false);
++		WRITE_ONCE(g_awdl_dp.passive, false);
 +		synchronize_rcu();
++		ath12k_awdl_dp_purge_mgmt_queue(ar, g_awdl_dp.vif);
 +		/* 跨 2G/5G 频段切换时清理单播 peer，保证后续 peer_assoc 与当前 phymode 一致 */
 +		if ((g_awdl_dp.freq_mhz < 4000) != (freq_mhz < 4000)) {
 +			int i;
@@ -657,7 +782,7 @@
 +	sarg.pref_rx_streams = ar->num_rx_chains;
 +	sarg.mbssid_flags = WMI_VDEV_MBSSID_FLAGS_NON_MBSSID_AP;
 +	sarg.punct_bitmap = 0xffffffff;
-+	sarg.passive = !!(def.chan->flags & IEEE80211_CHAN_NO_IR);
++	sarg.passive = want_passive;
 +
 +	reinit_completion(&ar->vdev_setup_done);
 +	ret = ath12k_wmi_vdev_start(ar, &sarg, false);
@@ -685,6 +810,7 @@
 +	g_awdl_dp.is_up = true;
 +	g_awdl_dp.freq_mhz = freq_mhz;
 +	g_awdl_dp.bw_mhz = (def.width == NL80211_CHAN_WIDTH_80) ? 80 : 20;
++	WRITE_ONCE(g_awdl_dp.passive, want_passive);
 +	/* vdev 切频后重新授权已有 peer（保留已建好的 peer 对象，避免冻结 TQM）。 */
 +	for (ret = 0; ret < ATH12K_AWDL_DP_MAX_PEERS; ret++) {
 +		if (!g_awdl_dp.peers[ret].used)
@@ -693,8 +819,9 @@
 +					  WMI_PEER_AUTHORIZE, 1);
 +	}
 +	WRITE_ONCE(g_awdl_dp.ready, true);
-+	ath12k_info(ab, "awdl_dp: vdev=%d up freq=%u center1=%u width=%uMHz phymode=%u\n",
-+		    g_awdl_dp.vdev_id, freq_mhz, def.center_freq1, g_awdl_dp.bw_mhz, sarg.mode);
++	ath12k_info(ab, "awdl_dp: vdev=%d up freq=%u center1=%u width=%uMHz phymode=%u passive=%u\n",
++		    g_awdl_dp.vdev_id, freq_mhz, def.center_freq1, g_awdl_dp.bw_mhz, sarg.mode,
++		    want_passive ? 1 : 0);
 +	wiphy_unlock(hw->wiphy);
 +	return 0;
 +
@@ -954,6 +1081,10 @@
 +		rcu_read_unlock();
 +		return -ENOLINK;
 +	}
++	if (READ_ONCE(g_awdl_dp.passive)) {
++		rcu_read_unlock();
++		return -EAGAIN;
++	}
 +	ar = g_awdl_dp.ar;
 +	ahvif = ath12k_vif_to_ahvif(g_awdl_dp.vif);
 +	dp_pdev = ath12k_dp_to_pdev_dp(ab->dp, ar->pdev_idx);
@@ -1014,7 +1145,16 @@
 +		rcu_read_unlock();
 +		return -ENOLINK;
 +	}
++	if (READ_ONCE(g_awdl_dp.passive)) {
++		rcu_read_unlock();
++		return -EAGAIN;
++	}
 +	ar = g_awdl_dp.ar;
++	if (skb_queue_len_lockless(&ar->wmi_mgmt_tx_queue) >= 24 ||
++	    atomic_read(&ar->num_pending_mgmt_tx) >= 32) {
++		rcu_read_unlock();
++		return -ENOSPC;
++	}
 +	skb = dev_alloc_skb(frame_len + 64);
 +	if (!skb) {
 +		rcu_read_unlock();
@@ -1053,7 +1193,7 @@
 +	ar = ab->pdevs[0].ar;
 +	hw = ath12k_ar_to_hw(ar);
 +	wiphy_lock(hw->wiphy);
-+	ath12k_awdl_dp_teardown_locked(ar);
++	ath12k_awdl_dp_teardown_locked(ar, false);
 +	wiphy_unlock(hw->wiphy);
 +}
 +
@@ -1070,7 +1210,7 @@
  int ath12k_mac_register(struct ath12k_hw_group *ag)
  {
  	struct ath12k_hw *ah;
-@@ -15203,8 +15920,12 @@
+@@ -15203,8 +16111,12 @@
  		    !ah->radio[0].ab->hw_params->rxdma1_enable) {
  			extern void nw_awdl_bridge_register_rx_filter(
  				int (*fn)(void *, int), void *hw_ctx);
@@ -1083,7 +1223,7 @@
  		}
  	}
  
-@@ -15228,6 +15949,12 @@
+@@ -15228,6 +16140,12 @@
  	int i;
  	extern void nw_awdl_bridge_register_rx_filter(int (*fn)(void *, int),
  						      void *hw_ctx);
@@ -1096,3 +1236,16 @@
  	nw_awdl_bridge_register_rx_filter(NULL, NULL);
  
  	for (i = ag->num_hw - 1; i >= 0; i--) {
+--- a/core.c
++++ b/core.c
+@@ -1512,6 +1512,10 @@
+ 			ar->monitor_vdev_id = -1;
+ 			ar->monitor_vdev_created = false;
+ 			ar->monitor_started = false;
++			{
++				extern void ath12k_awdl_dp_on_fw_crash(struct ath12k *ar);
++				ath12k_awdl_dp_on_fw_crash(ar);
++			}
+ 		}
+ 
+ 		wiphy_unlock(ah->hw->wiphy);

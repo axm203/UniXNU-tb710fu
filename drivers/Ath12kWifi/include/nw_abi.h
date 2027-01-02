@@ -239,6 +239,7 @@ struct nw_awdl_dp_stats {
 void nw_awdl_set_dp_mode(uint32_t mode);
 uint32_t nw_awdl_get_dp_mode(void);
 void nw_awdl_get_dp_stats(struct nw_awdl_dp_stats *out);
+int nw_awdl_diag_rxcfg(int set, int value);
 #ifdef __cplusplus
 }
 #endif

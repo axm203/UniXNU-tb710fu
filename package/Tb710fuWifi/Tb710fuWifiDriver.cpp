@@ -2132,17 +2132,48 @@ extern "C" void tb710fu_wifi_cdc_command(const char *arg)
         printf("TB710FU Wifi: join \"%s\" (%s) rc=%d\n", ssid, pass ? "psk" : "open", rc);
         return;
     }
-    if (strcmp(arg, "awdl") == 0) {
+    if (strcmp(arg, "awdl") == 0 || strncmp(arg, "awdl ", 5) == 0) {
+        const char *sub = (arg[4] == ' ') ? arg + 5 : "";
+        while (*sub == ' ') ++sub;
+        if (strncmp(sub, "dp ", 3) == 0) {
+            const char *p = sub + 3;
+            while (*p == ' ') ++p;
+            uint32_t m = 0;
+            while (*p >= '0' && *p <= '9') { m = m * 10u + (uint32_t)(*p - '0'); ++p; }
+            nw_awdl_set_dp_mode(m);
+            wifiIdleWake();
+            printf("TB710FU Wifi: awdl dp_mode -> %u\n", (unsigned)nw_awdl_get_dp_mode());
+            return;
+        }
+        if (strncmp(sub, "rxcfg ", 6) == 0) {
+            const char *p = sub + 6;
+            while (*p == ' ') ++p;
+            int v = 0;
+            while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); ++p; }
+            int rc = nw_awdl_diag_rxcfg(1, v);
+            wifiIdleWake();
+            printf("TB710FU Wifi: awdl rxcfg(%d) -> %d\n", v, rc);
+            return;
+        }
         struct nw_wifi_awdl_status aw = {};
+        struct nw_awdl_dp_stats dp = {};
         nw_wifi_awdl_status_get(&aw);
+        nw_awdl_get_dp_stats(&dp);
+        const int rxcfg = nw_awdl_diag_rxcfg(0, 0);
         printf("TB710FU Wifi: awdl en=%u sync=%u mode=%u master=%u freq=%u peers=%u "
                "psf=%u/%u mif=%u/%u data=%u/%u rx_drop=%u dma=%zu/%zuK\n",
                aw.enabled, aw.sync_enabled, aw.oper_mode, aw.is_master, aw.current_freq_mhz,
                aw.peer_count, aw.tx_psf, aw.rx_psf, aw.tx_mif, aw.rx_mif,
                aw.tx_data, aw.rx_data, aw.rx_dropped, gArena.used >> 10, gArena.bytes >> 10);
+        printf("TB710FU Wifi: awdl_dp mode=%u up=%u freq=%u/%uMHz peers=%u "
+               "tcl=%llu/%llu compl=%llu/%llu ba=%u/%u/%u/%u rxcfg=%d\n",
+               dp.dp_mode, dp.vdev_active, dp.vdev_freq_mhz, dp.vdev_bw_mhz, dp.peers,
+               (unsigned long long)dp.tcl_tx_ok, (unsigned long long)dp.tcl_tx_err,
+               (unsigned long long)dp.tcl_compl_ok, (unsigned long long)dp.tcl_compl_fail,
+               dp.ba_req_rx, dp.ba_resp_tx, dp.ba_req_tx, dp.ba_resp_rx, rxcfg);
         return;
     }
-    printf("TB710FU Wifi: usage: wifi [status|awdl|scan|join <ssid> [pass]|disconnect]\n");
+    printf("TB710FU Wifi: usage: wifi [status|awdl [dp <0-4>|rxcfg <n>]|scan|join <ssid> [pass]|disconnect]\n");
 }
 
 extern "C" void tb710fu_wifi_probe(void)

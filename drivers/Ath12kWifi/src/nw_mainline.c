@@ -1129,8 +1129,15 @@ void nw_mainline_run(void) {
   {
     char cc[3];
     nw_wifi_country_get(cc);
-    if (cc[0] >= 'A' && cc[0] <= 'Z' && !(cc[0] == 'X' && cc[1] == 'X'))
+    if (cc[0] >= 'A' && cc[0] <= 'Z' && !(cc[0] == 'X' && cc[1] == 'X')) {
       nw_awdl_bridge_notify_country(cc);
+    } else {
+      unsigned ev = nw_mainline_country_evidence();
+      if (ev >= 0x4141u && ev <= 0x5a5au) {
+        char ev_cc[2] = { (char)(ev >> 8), (char)(ev & 0xffu) };
+        nw_awdl_bridge_notify_country(ev_cc);
+      }
+    }
   }
   nw_awdl_bridge_step();
   /* Logging is kept outside the lock: lx_log may sleep. */

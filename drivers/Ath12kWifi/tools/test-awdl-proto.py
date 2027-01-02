@@ -18,7 +18,7 @@ subprocess.run(["bash", str(root / "tools/prepare.sh")], check=True)
 
 compiler = shutil.which("clang") or "cc"
 resource = subprocess.check_output([compiler, "-print-resource-dir"], text=True).strip() + "/include"
-for target in ("wmi.c", "dp.c", "dp_tx.c", "dp_rx.c", "dp_peer.c", "peer.c", "mac.c", "wifi7/hw.c", "wifi7/dp_tx.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c"):
+for target in ("wmi.c", "core.c", "dp.c", "dp_tx.c", "dp_rx.c", "dp_peer.c", "peer.c", "mac.c", "wifi7/hw.c", "wifi7/dp_tx.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c"):
     chk = [
         compiler, "-fsyntax-only", "-ffreestanding", "-std=gnu11", "-w", "-DCONFIG_ATH12K_DEBUG",
         "-nostdinc", "-isystem", str(root / "shim/libc"), "-isystem", resource,
