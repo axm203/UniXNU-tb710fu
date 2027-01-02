@@ -43,11 +43,13 @@ C_SOURCES = [PACKAGE / name for name in (
     'Tb710fuWcnPmu.c')]
 BSD_SOURCES = [PACKAGE / 'Tb710fuWifiFirmware.c']
 CPP_SOURCES = [PACKAGE / name for name in (
-    'Tb710fuWifiPcie.cpp', 'Tb710fuWifiDriver.cpp', 'Tb710fuWifiNet.cpp', 'Tb710fuWifiApple80211.cpp')]
+    'Tb710fuWifiPcie.cpp', 'Tb710fuWifiDriver.cpp', 'Tb710fuWifiNet.cpp',
+    'Tb710fuWifiApple80211.cpp', 'Tb710fuWifiAwdl.cpp')]
 HEADERS = [PACKAGE / name for name in (
     'Tb710fuWifiRegs.h', 'Tb710fuWifiBoard.h', 'Tb710fuWifiMhi.h', 'Tb710fuWifiManifest.h',
     'Tb710fuWifiProto.h', 'Tb710fuWifiFirmware.h', 'Tb710fuWifiPcie.h', 'Tb710fuWifiPcieTables.h',
-    'Tb710fuWcnPmu.h', 'Tb710fuWifiScan.h', 'Tb710fuWifiAttach.h')]
+    'Tb710fuWcnPmu.h', 'Tb710fuWifiScan.h', 'Tb710fuWifiAttach.h',
+    'Tb710fuWifiAwdl.h', 'WifiAwdlCore.h', 'WifiAwdlIoucRing.h')]
 TARGET = 'arm64e-apple-ios27.0'
 
 
@@ -383,6 +385,8 @@ def main():
         command += ['-DXNU_TARGET_OS_OSX=1', '-Wno-unused-parameter', '-Wno-implicit-fallthrough',
                     '-Wno-missing-designated-field-initializers', '-Wno-sign-compare',
                     '-Wno-missing-field-initializers', '-Wno-unused-function']
+        if source.name == 'Tb710fuWifiAwdl.cpp':
+            command += ['-Wno-shorten-64-to-32', '-Wno-implicit-int-conversion']
         commands[source.name] = command
         result = subprocess.run(command, cwd=cpp_record['directory'], text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

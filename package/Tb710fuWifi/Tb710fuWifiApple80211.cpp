@@ -84,7 +84,7 @@ enum {
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
   kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kRssiBounds = 106,
   kChannelsInfo = 207, kHwSupportedChannels = 254,
-  kAbortScan = 382, kBeaconScanCache = 390,
+  kAbortScan = 382, kBeaconScanCache = 390, kVirtualIfState = 503,
 };
 // The scan request's type field (offset 0x34): 3 asks for the results already held; the framework reads them at once, without waiting
 // for the scan-done event.
@@ -185,6 +185,7 @@ unsigned gPowerReads;
 bool gLinkSuppressed;   // hide the old station snapshot while an explicit disconnect drains
 bool gKeepJoin;         // wifi-aj=2: the unattended test join owns the association; the wireless daemon's disconnects are not carried out
 bool gKeyed;   // the last join used a passphrase
+uint32_t gVirtualIfState[5];   // 26C5035r APPLE80211_IOC_VIRTUAL_IF_STATE (503, 20 B)
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
 uint32_t gRxNoBuffer, gRxChains, gRxLongest;   // frames dropped for want of a buffer, frames that took a chain, the longest frame
 mbuf_t gRxHead, gRxTail;
@@ -874,6 +875,13 @@ int apple80211(bool set, apple80211req &rq) {
       return 0;
     case kLocale: case kCountryCode: case kPowerSave: case kAuthType: case kCipherKey: return 0;
     case kAbortScan: return 0;   // accepted; a running scan still runs to its end (seconds) and reports it
+    case kVirtualIfState: {
+      if (rq.req_len != sizeof(gVirtualIfState) || !rq.req_data) return EINVAL;
+      uint32_t vif[5] = {};
+      if (int error = copy_in(rq, vif, sizeof(vif))) return error;
+      memcpy(gVirtualIfState, vif, sizeof(gVirtualIfState));
+      return 0;
+    }
     default: return EOPNOTSUPP;
     }
   }
@@ -930,6 +938,8 @@ int apple80211(bool set, apple80211req &rq) {
       out.chans.list[n].flags |= 0x80;
     }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
+  case kVirtualIfState:
+    return copy_out(rq, gVirtualIfState, sizeof(gVirtualIfState));
   case kScanResult: case kBeaconScanCache: {
     const bool beacon = type == kBeaconScanCache;
     if (beacon && (rq.req_len != sizeof(scan_result) || !rq.req_data)) {

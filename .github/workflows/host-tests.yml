@@ -73,6 +73,8 @@ jobs:
         run: |
           python3 tools/test-p2p-awdl.py
           python3 tools/test-awdl-proto.py
+      - name: Run TB710FU AWDL board glue ASan/UBSan & static invariant suite
+        run: python3 scripts/check-tb710fu-wifi-awdl-host.py
       - name: Verify freestanding compile of nw_awdl_bridge.c and patched ath12k (release flags)
         working-directory: drivers/Ath12kWifi
         run: |

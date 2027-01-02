@@ -37,6 +37,7 @@
 #include <sys/sysctl.h>
 
 #include "Tb710fuWifiAttach.h"
+#include "Tb710fuWifiAwdl.h"
 #include "Tb710fuWifiBoard.h"
 #include "Tb710fuWifiFirmware.h"
 #include "Tb710fuWifiMhi.h"
@@ -1893,6 +1894,7 @@ int stageAth12k(uint32_t mode)
         const uint32_t request = __atomic_load_n(&gSleepGeneration, __ATOMIC_ACQUIRE);
         if (request & 1u) {
             traffic = {};
+            sheng_wifi_awdl_sleep_quiesce();
             const bool keepAssoc = __atomic_load_n(&gWifiSleepMode, __ATOMIC_ACQUIRE) != 0;
             if (!keepAssoc) {
                 sheng_wifi_system_power(false);
@@ -1945,7 +1947,10 @@ int stageAth12k(uint32_t mode)
             if (tb710fu_wifi_attach_step(&attach, now, active, radioMac, sheng_wifi_net_start))
                 printf("TB710FU Wifi: en0 registration delayed, retrying every %u ms\n",
                        (unsigned)TB_WIFI_ATTACH_SLOW_MS);
-            if (!attach.pending) native_tb710fu_wifi_stats[0] = 5;
+            if (!attach.pending) {
+                native_tb710fu_wifi_stats[0] = 5;
+                sheng_wifi_awdl_start(radioMac);
+            }
         }
         /* Unassociated scan retry, rate-limited by wifiScanRetryDue(). It is a
          * no-op until the first scan has been armed, and it disarms itself as
@@ -1983,8 +1988,12 @@ int stageAth12k(uint32_t mode)
             const bool dark = stage >= 4 && tb710fu_backlight_is_off();
             uint32_t waitMs = traffic.poll(stage, idle.state, dark, tb710fu_power_mode(),
                                            now, nw_wifi_stats.frames, ticket);
-            if (stage >= 4 && idle.state != NW_STA_OFF)
+            if (stage >= 4 && idle.state != NW_STA_OFF) {
                 waitMs = tb710fu_wifi_attach_wait_ms(&attach, now, waitMs);
+                struct nw_wifi_awdl_status awdlSt = {};
+                nw_wifi_awdl_status_get(&awdlSt);
+                if (awdlSt.enabled && waitMs > 2u) waitMs = 2u;
+            }
             /* Never spin faster than the old IOSleep(1) cadence. */
             if (!waitMs) waitMs = 1;
             wifiIdleWait(waitMs, ticket, idle.state == NW_STA_UP && stage >= 4, dark);
@@ -2123,7 +2132,17 @@ extern "C" void tb710fu_wifi_cdc_command(const char *arg)
         printf("TB710FU Wifi: join \"%s\" (%s) rc=%d\n", ssid, pass ? "psk" : "open", rc);
         return;
     }
-    printf("TB710FU Wifi: usage: wifi [status|scan|join <ssid> [pass]|disconnect]\n");
+    if (strcmp(arg, "awdl") == 0) {
+        struct nw_wifi_awdl_status aw = {};
+        nw_wifi_awdl_status_get(&aw);
+        printf("TB710FU Wifi: awdl en=%u sync=%u mode=%u master=%u freq=%u peers=%u "
+               "psf=%u/%u mif=%u/%u data=%u/%u rx_drop=%u dma=%zu/%zuK\n",
+               aw.enabled, aw.sync_enabled, aw.oper_mode, aw.is_master, aw.current_freq_mhz,
+               aw.peer_count, aw.tx_psf, aw.rx_psf, aw.tx_mif, aw.rx_mif,
+               aw.tx_data, aw.rx_data, aw.rx_dropped, gArena.used >> 10, gArena.bytes >> 10);
+        return;
+    }
+    printf("TB710FU Wifi: usage: wifi [status|awdl|scan|join <ssid> [pass]|disconnect]\n");
 }
 
 extern "C" void tb710fu_wifi_probe(void)
