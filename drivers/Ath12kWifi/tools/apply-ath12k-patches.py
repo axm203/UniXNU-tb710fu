@@ -21,7 +21,22 @@ patches = [("ath12k-vht-rx-mcs.patch", ["dp_rx.c"]),
            ("ath12k-5ghz-reg-range.patch", ["reg.c"]),
            ("ath12k-scan-counters.patch", ["wmi.c"]),
            ("ath12k-region-11d.patch", ["mac.c", "wmi.c"]),
-           ("ath12k-region-replies.patch", ["wmi.c", "reg.c"])]
+           ("ath12k-region-replies.patch", ["wmi.c", "reg.c"]),
+           ("ath12k-dp-bank-profile-null.patch", ["dp.c"]),
+           ("ath12k-awdl-mgmt-rx-hook.patch", ["wmi.c"]),
+           ("ath12k-awdl-live-bridge.patch", ["wmi.c", "dp_rx.c", "mac.c", "wifi7/hw.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c"]),
+           ("ath12k-awdl-mon-diag.patch", ["wifi7/dp_rx.c", "wifi7/dp_mon.c"]),
+           ("ath12k-awdl-monitor-vdev.patch", ["mac.c"]),
+           ("ath12k-awdl-offchan-data-compl.patch", ["wmi.c"]),
+           ("ath12k-awdl-offchan-data-tx.patch", ["wmi.c"]),
+           ("ath12k-awdl-roc-variants.patch", ["mac.c"]),
+           ("ath12k-awdl-roc-nonblocking.patch", ["mac.c"]),
+           ("ath12k-awdl-reinject-dedup-and-mon-drain.patch", ["wifi7/dp_rx.c", "wifi7/dp_mon.c"]),
+           ("ath12k-he-rx-tx-mcs-clamp.patch", ["dp_rx.c", "dp_htt.c", "wifi7/dp_tx.c"]),
+           ("ath12k-awdl-mon-dot11-offset.patch", ["wifi7/dp_mon.c"]),
+           ("ath12k-awdl-hw-datapath.patch",
+            ["core.h", "dp.c", "dp_tx.c", "peer.c", "wifi7/dp_tx.c",
+             "dp_rx.c", "wifi7/dp_rx.c", "wifi7/dp_mon.c", "wmi.c", "mac.c"])]
 for name, targets in patches:
     patch = root / "tools/patches" / name
     inputs = {}

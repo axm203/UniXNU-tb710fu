@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 root = Path(__file__).resolve().parents[1]
 out = root / "out/cfg80211-control-test"
 out.mkdir(exist_ok=True)
@@ -15,7 +16,8 @@ sources = [root / path for path in ("tests/cfg80211_control_test.c", "src/nw_net
     "deps/linux/lib/rbtree.c", "out/cfg80211/util.c")]
 command = [shutil.which("clang"), "-std=gnu11", "-O1", "-g", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
     "-DCONFIG_CFG80211=1", "-DCONFIG_MAC80211=1", "-fno-strict-aliasing", "-fwrapv", "-ffunction-sections",
-    "-Wl,-dead_strip", "-Wno-incompatible-pointer-types", "-Wno-pointer-sign", "-Wno-macro-redefined", "-include", "lx_pci.h"]
+    "-Wl,-dead_strip" if sys.platform == "darwin" else "-Wl,--gc-sections",
+    "-Wno-incompatible-pointer-types", "-Wno-pointer-sign", "-Wno-macro-redefined", "-include", "lx_pci.h"]
 for directory in ("shim/include", "include", "src", "out/pinned", "out", "out/cfg80211"):
     command += ["-I", str(root / directory)]
 command += [str(path) for path in sources] + ["-o", str(out / "cfg80211-control-test")]

@@ -575,7 +575,9 @@ void nw_wifi_irq_pending(uint32_t vectors) {
   }
 }
 unsigned nw_wifi_wait_ms(unsigned maximum) {
-  return nw_mainline_pending() || nw_wifi_control_pending() ? 0 : lx_next_wait_ms(maximum);
+  if (nw_mainline_pending() || nw_wifi_control_pending()) return 0;
+  unsigned bounded = nw_mainline_next_wait_ms(maximum);
+  return bounded == 0 ? 0 : lx_next_wait_ms(bounded);
 }
 void nw_wifi_set_platform(const struct lx_platform *p) { lx_plat = p; }
 int nw_wifi_start(const struct lx_platform *p, const struct nw_board *b) {

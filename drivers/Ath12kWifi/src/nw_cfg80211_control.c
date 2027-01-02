@@ -504,6 +504,12 @@ static int native_request(void *unused, uint64_t session, const struct nw_contro
     return NW_CONTROL_NOT_READY;
   }
   struct cfg80211_registered_device *rdev = wiphy_to_rdev(primary->ieee80211_ptr->wiphy);
+  if (radio_enabled &&
+      (request->header.operation == NW_CONTROL_SCAN ||
+       request->header.operation == NW_CONTROL_AUTHENTICATE ||
+       request->header.operation == NW_CONTROL_ASSOCIATE) &&
+      observer.before_sta_scan)
+    observer.before_sta_scan();
   rtnl_lock();
   /* ndo_open and netdev notifiers take the wiphy mutex internally. */
   int result = radio_enabled ? dev_open(primary, NULL) : 0;
@@ -524,6 +530,7 @@ static void closed(void *unused, uint64_t session) {
   if (owner != session) return;
   owner = 0; generation++; snapshot_free();
   if (primary) {
+    if (observer.before_radio_stop) observer.before_radio_stop();
     rtnl_lock();
     wiphy_lock(primary->ieee80211_ptr->wiphy);
     cfg80211_mlme_unregister_socket(primary->ieee80211_ptr, 1); sa_query_registered = false;
@@ -553,6 +560,7 @@ static void drop_scan_msg(void) {
 int nw_cfg80211_begin_attempt(void) {
   if (!owner || !primary) return -ENOTCONN;
   if (!radio_enabled) return -ERFKILL;
+  if (observer.before_begin_attempt) observer.before_begin_attempt();
   rtnl_lock(); close_primary(); generation++; snapshot_free();
   int result = dev_open(primary, NULL); rtnl_unlock();
   if (!result) drop_scan_msg();
@@ -562,6 +570,7 @@ int nw_cfg80211_set_power(int enabled) {
   if (!enabled) resume_mhz = 0;
   if (!primary) return -ENODEV;
   if (radio_enabled == !!enabled && (!enabled || netif_running(primary))) return 0;
+  if (!enabled && observer.before_radio_stop) observer.before_radio_stop();
   rtnl_lock();
   if (!enabled) { radio_enabled = false; close_primary(); }
   generation++; snapshot_free();

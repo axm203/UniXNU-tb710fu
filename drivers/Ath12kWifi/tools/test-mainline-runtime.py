@@ -35,7 +35,7 @@ for line in ["tests/mainline_runtime_test.c", *(root / "tools/sources.txt").read
     if tree in ("mac80211", "cfg80211"): extra += ["-I", str(root / "out" / tree)]
     if tree == "crypto" or name == "src/nw_crypto_mac80211.c": extra += ["-I", str(root / "shim/crypto"), "-I", str(root / "out/crypto")]
     if name in ("src/nw_fils.c", "src/nw_crypto_mac80211.c"): extra += ["-I", str(root / "out/mac80211")]
-    if name.startswith("src/nw_cfg80211_"): extra += ["-I", str(root / "out/cfg80211")]
+    if name.startswith("src/nw_cfg80211_") or name == "src/nw_awdl_bridge.c": extra += ["-I", str(root / "out/cfg80211")]
     if tree == "crypto" and name == "aes-siv.c": extra += ["-Daes_siv_encrypt=nw_aes_siv_encrypt", "-Daes_siv_decrypt=nw_aes_siv_decrypt"]
     destination = out / ((tree + "_" if tree else "") + source.stem + ".o")
     jobs.append((source, destination, extra))

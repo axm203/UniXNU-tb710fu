@@ -50,3 +50,55 @@ jobs:
           name: host-tests-junit
           path: ${{ runner.temp }}/host-tests-junit.xml
           if-no-files-found: ignore
+
+  ath12k-awdl-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - name: Install clang and patch
+        run: sudo apt-get update && sudo apt-get install -y clang patch
+      - name: Fetch Ath12kWifi pinned sources and apply patches
+        working-directory: drivers/Ath12kWifi
+        run: |
+          bash tools/fetch-sources.sh
+          bash tools/prepare.sh
+      - name: Run AWDL P2P & protocol ASan/UBSan suites
+        working-directory: drivers/Ath12kWifi
+        run: |
+          python3 tools/test-p2p-awdl.py
+          python3 tools/test-awdl-proto.py
+      - name: Verify freestanding compile of nw_awdl_bridge.c and patched ath12k (release flags)
+        working-directory: drivers/Ath12kWifi
+        run: |
+          RES=$(clang -print-resource-dir)/include
+          clang -fsyntax-only -ffreestanding -std=gnu11 -w \
+            -DCONFIG_CFG80211=1 -DCONFIG_MAC80211=1 \
+            -DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0 -DCONFIG_MAC80211_RC_DEFAULT='""' \
+            -nostdinc -isystem shim/libc -isystem "$RES" -include lx_pci.h \
+            -I shim/include -I include -I out/pinned -I src -I out -I out/cfg80211 \
+            src/nw_awdl_bridge.c src/nw_mainline.c src/nw_cfg80211_control.c
+          for f in wmi.c dp.c dp_tx.c dp_rx.c dp_peer.c peer.c mac.c wifi7/hw.c wifi7/dp_tx.c wifi7/dp_rx.c wifi7/dp_mon.c; do
+            clang -fsyntax-only -ffreestanding -std=gnu11 -w \
+              -DCONFIG_CFG80211=1 -DCONFIG_MAC80211=1 \
+              -nostdinc -isystem shim/libc -isystem "$RES" -include lx_pci.h \
+              -I shim/include -I include -I out/pinned -I out/ath12k-src -I out/ath12k-src/wifi7 \
+              "out/ath12k-src/$f"
+          done
+          echo "PASS: freestanding release-flag syntax checks"
+      - name: Run TB710FU mainline runtime & Wi-Fi regression suites
+        working-directory: drivers/Ath12kWifi
+        run: |
+          python3 tools/test-mainline-runtime.py
+          python3 tools/test-cfg80211-control.py
+          python3 tools/test-buffers.py
+          python3 tools/test-runtime.py
+          python3 tools/test-locks.py
+          clang -std=c11 -Wall -Wextra -Werror tests/scan_policy_test.c -o out/scan-policy && ./out/scan-policy
+          clang -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc tests/region_test.c -o out/region && ./out/region
+          clang -std=c11 -Wall -Wextra -Werror -Iinclude -Isrc tests/region_hint_test.c -o out/hint && ./out/hint
